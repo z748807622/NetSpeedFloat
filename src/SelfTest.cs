@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.Drawing;
+using System.Drawing.Drawing2D;
 using System.Globalization;
 using System.IO;
 using System.Net.NetworkInformation;
@@ -29,6 +31,8 @@ namespace NetSpeedFloat
             TestRowModel();
             TestRowAggregation();
             TestWidgetLayout();
+            TestWaveGeometry();
+            TestWaveContrast();
             TestWidgetGeometry();
             TestAdapterEnumeration();
             TestLiveSampling();
@@ -423,54 +427,152 @@ namespace NetSpeedFloat
 
         private static void TestWidgetLayout()
         {
-            Check(Near(WidgetLayout.LogicalHeight(true, false, new bool[] { false }), 98f), "default design height");
-            Check(Near(WidgetLayout.LogicalHeight(false, false, new bool[] { false }), 58f), "header off design height");
-            Check(Near(WidgetLayout.LogicalHeight(true, false, new bool[] { true }), 121f), "row graph design height");
-            Check(Near(WidgetLayout.LogicalHeight(true, true, new bool[] { false }), 114f), "row label design height");
-            Check(Near(WidgetLayout.LogicalHeight(true, true, new bool[] { false, false }), 168f), "two rows design height");
-            Check(Near(WidgetLayout.LogicalHeight(true, true, new bool[] { false, true, false }), 245f), "three rows design height");
+            Check(Near(WidgetLayout.LogicalHeight(true, false, 1), 88f), "default design height");
+            Check(Near(WidgetLayout.LogicalHeight(false, false, 1), 58f), "header off design height");
+            Check(Near(WidgetLayout.LogicalHeight(true, true, 1), 104f), "row label design height");
+            Check(Near(WidgetLayout.LogicalHeight(true, true, 2), 158f), "two rows design height");
+            Check(Near(WidgetLayout.LogicalHeight(true, true, 3), 212f), "three rows design height");
+            Check(Near(WidgetLayout.LogicalHeight(false, true, 2), 128f), "two rows with the header off");
+            Check(Near(WidgetLayout.LogicalHeight(true, false, 8), 354f), "eight rows without labels");
 
-            bool[] eight = new bool[SpeedRows.MaxRows];
-            for (int i = 0; i < eight.Length; i++)
-            {
-                eight[i] = true;
-            }
-            float eightHeight = WidgetLayout.LogicalHeight(true, true, eight);
-            Check(eightHeight <= Settings.MaxHeight, "eight graph rows fit the maximum window height");
-            Console.WriteLine("  8 graph rows need " + eightHeight.ToString(CultureInfo.InvariantCulture) + " design px");
+            float eightHeight = WidgetLayout.LogicalHeight(true, true, SpeedRows.MaxRows);
+            Check(Near(eightHeight, 482f), "eight labelled rows design height");
+            Check(eightHeight <= Settings.MaxHeight, "eight labelled rows fit the maximum window height");
+            Console.WriteLine("  8 labelled rows need " + eightHeight.ToString(CultureInfo.InvariantCulture) + " design px");
 
-            WidgetLayoutPlan plan = WidgetLayout.Compute(244f, 98f, true, false, new bool[] { false });
+            WidgetLayoutPlan plan = WidgetLayout.Compute(244f, 88f, true, false, new bool[] { false });
             Check(plan.HasHeader, "header is planned");
             Check(plan.Rows.Length == 1, "one row is planned");
-            Check(Inside(plan.HeaderText, 244f, 98f) && Inside(plan.HeaderGraph, 244f, 98f), "header fits");
-            Check(plan.HeaderGraph.Top >= plan.HeaderText.Bottom - 0.01f, "graph sits under the total text");
-            Check(Inside(plan.Rows[0].Text, 244f, 98f), "row text fits");
-            Check(Math.Abs(plan.Rows[0].Text.Bottom - 86f) < 0.6f, "the last row ends at the bottom padding");
+            Check(Inside(plan.Header, 244f, 88f), "header fits");
+            Check(Near(plan.Header.Height, 26f), "header is one compact band");
+            Check(Inside(plan.Rows[0].Text, 244f, 88f), "row text fits");
+            Check(Near(plan.Rows[0].Text.Top, 42f), "row starts under the header band");
+            Check(Near(plan.Rows[0].Text.Bottom, 76f), "the last row ends at the bottom padding");
+            Check(plan.Rows[0].Graph.Top <= plan.Rows[0].Text.Top + 0.01f &&
+                  plan.Rows[0].Graph.Bottom >= plan.Rows[0].Text.Bottom - 0.01f,
+                "the wave area covers the numbers");
 
             WidgetLayoutPlan noHeader = WidgetLayout.Compute(244f, 58f, false, false, new bool[] { false });
             Check(!noHeader.HasHeader, "header can be switched off");
             Check(Math.Abs(noHeader.Rows[0].Text.Top - 12f) < 0.6f, "rows start at the top padding without a header");
 
-            WidgetLayoutPlan labelled = WidgetLayout.Compute(244f, 114f, true, true, new bool[] { false });
+            WidgetLayoutPlan labelled = WidgetLayout.Compute(244f, 104f, true, true, new bool[] { false });
             Check(labelled.Rows[0].HasLabel && labelled.Rows[0].Label.Bottom <= labelled.Rows[0].Text.Top + 0.01f,
                 "label sits above the numbers");
-            Check(Inside(labelled.Rows[0].Label, 244f, 114f), "label fits");
+            Check(Inside(labelled.Rows[0].Label, 244f, 104f), "label fits");
+            Check(labelled.Rows[0].Graph.Top <= labelled.Rows[0].Label.Top + 0.01f,
+                "the wave area covers the label");
 
             bool[] graphs = new bool[] { true, false, true };
-            WidgetLayoutPlan mixed = WidgetLayout.Compute(260f, 245f, true, true, graphs);
+            WidgetLayoutPlan mixed = WidgetLayout.Compute(260f, 212f, true, true, graphs);
             Check(mixed.Rows.Length == 3, "three rows are planned");
             Check(mixed.Rows[0].HasGraph && !mixed.Rows[1].HasGraph && mixed.Rows[2].HasGraph,
                 "row graphs follow their flags");
             Check(Below(mixed.Rows[0], mixed.Rows[1]) && Below(mixed.Rows[1], mixed.Rows[2]), "rows do not overlap");
-            Check(Inside(mixed.Rows[2].Graph, 260f, 245f), "the last graph fits");
+            Check(Near(mixed.Rows[0].Graph.Top, 42f) && Near(mixed.Rows[0].Graph.Bottom, 92f),
+                "a graph row is one alias-plus-numbers block");
+            Check(Inside(mixed.Rows[2].Graph, 260f, 212f), "the last graph fits");
+            Check(Near(mixed.Rows[2].Text.Bottom, 200f), "the last row ends at the bottom padding");
 
-            float squeezedHeight = WidgetLayout.LogicalHeight(true, true, graphs) * 0.6f;
+            WidgetLayoutPlan withoutGraphs = WidgetLayout.Compute(260f, 212f, true, true, new bool[] { false, false, false });
+            Check(Near(withoutGraphs.Rows[0].Text.Top, mixed.Rows[0].Text.Top) &&
+                  Near(withoutGraphs.Rows[1].Text.Top, mixed.Rows[1].Text.Top) &&
+                  Near(withoutGraphs.Rows[2].Text.Top, mixed.Rows[2].Text.Top),
+                "graph switches do not move the rows");
+
+            float squeezedHeight = WidgetLayout.LogicalHeight(true, true, graphs.Length) * 0.6f;
             WidgetLayoutPlan squeezed = WidgetLayout.Compute(170f, squeezedHeight, true, true, graphs);
             Check(Inside(squeezed.Rows[0].Label, 170f, squeezedHeight) &&
                   Inside(squeezed.Rows[2].Graph, 170f, squeezedHeight), "60% height still fits");
 
-            WidgetLayoutPlan empty = WidgetLayout.Compute(244f, 98f, false, false, new bool[0]);
+            WidgetLayoutPlan empty = WidgetLayout.Compute(244f, 88f, false, false, new bool[0]);
             Check(empty.Rows.Length == 0 && !empty.HasHeader, "no rows is safe");
+        }
+
+        private static void TestWaveGeometry()
+        {
+            RectangleF plot = new RectangleF(10f, 5f, 100f, 20f);
+            List<double> zeros = new List<double>();
+            for (int i = 0; i < 60; i++)
+            {
+                zeros.Add(0);
+            }
+
+            PointF[] flat = WaveGeometry.SamplePoints(plot, zeros, 1024);
+            Check(flat.Length == 60, "the wave samples every history point");
+            Check(Near(flat[0].X, plot.Left) && Near(flat[flat.Length - 1].X, plot.Right),
+                "the wave spans the full width");
+            Check(Near(flat[30].Y, plot.Bottom - 1f), "zero traffic sits on the baseline");
+
+            List<double> spike = new List<double>(zeros);
+            spike[30] = 1024;
+            PointF[] peaked = WaveGeometry.SamplePoints(plot, spike, 1024);
+            Check(Near(peaked[30].Y, plot.Top + 1f), "the peak reaches the top inset");
+            Check(Near(peaked[0].Y, plot.Bottom - 1f), "the rest of the line stays on the baseline");
+
+            List<double> odd = new List<double>(zeros);
+            odd[5] = double.NaN;
+            odd[6] = double.PositiveInfinity;
+            odd[7] = -50;
+            PointF[] cleaned = WaveGeometry.SamplePoints(plot, odd, 1024);
+            Check(Near(cleaned[5].Y, plot.Bottom - 1f) && Near(cleaned[6].Y, plot.Bottom - 1f) &&
+                  Near(cleaned[7].Y, plot.Bottom - 1f), "non-finite and negative values count as zero");
+
+            List<double> alternating = new List<double>();
+            for (int i = 0; i < 60; i++)
+            {
+                alternating.Add(i % 2 == 0 ? 0 : 1024);
+            }
+
+            using (GraphicsPath curve = WaveGeometry.BuildCurve(plot, alternating, 1024))
+            {
+                RectangleF bounds = curve.GetBounds();
+                Check(bounds.Top >= plot.Top - 0.6f && bounds.Bottom <= plot.Bottom + 0.6f &&
+                      bounds.Left >= plot.Left - 0.6f && bounds.Right <= plot.Right + 0.6f,
+                    "the smoothed curve stays inside the plot");
+            }
+
+            using (GraphicsPath area = WaveGeometry.BuildArea(plot, alternating, 1024))
+            {
+                RectangleF bounds = area.GetBounds();
+                Check(Math.Abs(bounds.Width - plot.Width) < 0.6f &&
+                      Math.Abs(bounds.Bottom - plot.Bottom) < 0.6f &&
+                      bounds.Top <= plot.Top + 1.6f,
+                    "the filled area fills the plot");
+            }
+        }
+
+        private static void TestWaveContrast()
+        {
+            Color panel = WidgetPalette.Background;
+            Color fill = WidgetPalette.Blend(WidgetPalette.Up, panel, WidgetPalette.WaveFillTopAlpha);
+            fill = WidgetPalette.Blend(WidgetPalette.Down, fill, WidgetPalette.WaveFillTopAlpha);
+
+            double digitsOnFill = WidgetPalette.ContrastRatio(WidgetPalette.Text, fill);
+            Check(digitsOnFill >= 4.5, "digits stay readable over the wave fill");
+
+            Color scrimmed = WidgetPalette.Blend(panel, fill, WidgetPalette.TextScrimAlpha);
+            Check(WidgetPalette.ContrastRatio(WidgetPalette.Text, scrimmed) >= 7.0,
+                "the soft plate keeps the digits crisp");
+
+            Color greenStroke = WidgetPalette.Blend(WidgetPalette.Down, fill, WidgetPalette.WaveStrokeAlpha);
+            Color greenScrimmed = WidgetPalette.Blend(panel, greenStroke, WidgetPalette.TextScrimAlpha);
+            Check(WidgetPalette.ContrastRatio(WidgetPalette.Text, greenScrimmed) >= 4.5,
+                "a green wave line behind the digits still leaves contrast");
+
+            Color orangeStroke = WidgetPalette.Blend(WidgetPalette.Up, fill, WidgetPalette.WaveStrokeAlpha);
+            Color orangeScrimmed = WidgetPalette.Blend(panel, orangeStroke, WidgetPalette.TextScrimAlpha);
+            Check(WidgetPalette.ContrastRatio(WidgetPalette.Text, orangeScrimmed) >= 4.5,
+                "an orange wave line behind the digits still leaves contrast");
+
+            Color labelScrim = WidgetPalette.Blend(panel, fill, WidgetPalette.LabelScrimAlpha);
+            Color alias = WidgetPalette.Blend(WidgetPalette.Text, labelScrim, WidgetPalette.LabelAlpha);
+            Check(WidgetPalette.ContrastRatio(alias, labelScrim) >= 4.5, "the alias stays readable over the wave");
+
+            Console.WriteLine(
+                "  contrast: digits " + digitsOnFill.ToString("F2", CultureInfo.InvariantCulture) +
+                ", scrimmed " + WidgetPalette.ContrastRatio(WidgetPalette.Text, scrimmed).ToString("F2", CultureInfo.InvariantCulture) +
+                ", alias " + WidgetPalette.ContrastRatio(alias, labelScrim).ToString("F2", CultureInfo.InvariantCulture));
         }
 
         private static void TestWidgetGeometry()
@@ -634,22 +736,12 @@ namespace NetSpeedFloat
 
         private static float SliceTop(RowSlice slice)
         {
-            float top = slice.Text.Top;
-            if (slice.HasLabel && slice.Label.Top < top)
-            {
-                top = slice.Label.Top;
-            }
-            return top;
+            return slice.Graph.Top;
         }
 
         private static float SliceBottom(RowSlice slice)
         {
-            float bottom = slice.Text.Bottom;
-            if (slice.HasGraph && slice.Graph.Bottom > bottom)
-            {
-                bottom = slice.Graph.Bottom;
-            }
-            return bottom;
+            return slice.Graph.Bottom;
         }
 
         private static InterfaceCounters Counter(string id, long received, long sent)

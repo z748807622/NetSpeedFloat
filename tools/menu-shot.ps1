@@ -38,11 +38,11 @@ try {
 
     $working = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
     $widgetLeft = $working.Right - 244 - 40
-    $widgetTop = $working.Bottom - 98 - 360
+    $widgetTop = $working.Bottom - 88 - 360
 
     Set-Content -LiteralPath $ini -Encoding ASCII -Value @(
         ('left=' + $widgetLeft), ('top=' + $widgetTop), 'topmost=1', 'locked=0',
-        'width=244', 'height=98', 'bgopacity=94', 'textopacity=100', 'overallgraph=1'
+        'width=244', 'height=88', 'bgopacity=94', 'textopacity=100', 'overallgraph=1'
     )
 
     $process = [System.Diagnostics.Process]::Start($exe)

@@ -24,11 +24,11 @@ namespace NetSpeedFloat
         private const int GripLogical = 18;
         private const int AdapterRefreshTicks = 30;
 
-        private static readonly Color BackgroundColor = Color.FromArgb(24, 28, 36);
-        private static readonly Color DownColor = Color.FromArgb(74, 222, 128);
-        private static readonly Color UpColor = Color.FromArgb(251, 146, 60);
-        private static readonly Color TextColor = Color.FromArgb(229, 231, 235);
-        private static readonly Color ErrorColor = Color.FromArgb(230, 248, 113, 113);
+        private static readonly Color BackgroundColor = WidgetPalette.Background;
+        private static readonly Color DownColor = WidgetPalette.Down;
+        private static readonly Color UpColor = WidgetPalette.Up;
+        private static readonly Color TextColor = WidgetPalette.Text;
+        private static readonly Color ErrorColor = WidgetPalette.Error;
 
         /// <summary>Per-row runtime data: its curve and the formatted numbers.</summary>
         private sealed class RowViewState
@@ -548,7 +548,7 @@ namespace NetSpeedFloat
         /// <summary>Design height the current configuration needs; 100% size maps to it.</summary>
         private float LogicalHeight
         {
-            get { return WidgetLayout.LogicalHeight(_settings.ShowOverallGraph, ShowRowLabels, RowGraphFlags()); }
+            get { return WidgetLayout.LogicalHeight(_settings.ShowOverallGraph, ShowRowLabels, _rows.Count); }
         }
 
         private int ResizeGripSize
@@ -591,7 +591,7 @@ namespace NetSpeedFloat
 
         private void UpdateScale()
         {
-            _scale = WidgetLayout.Scale(Height, _settings.ShowOverallGraph, ShowRowLabels, RowGraphFlags());
+            _scale = WidgetLayout.Scale(Height, _settings.ShowOverallGraph, ShowRowLabels, _rows.Count);
             EnsureFonts();
         }
 
@@ -665,7 +665,7 @@ namespace NetSpeedFloat
 
         private static Color WithAlpha(Color color, int alpha)
         {
-            return Color.FromArgb(Settings.Clamp(alpha, 0, 255), color);
+            return WidgetPalette.WithAlpha(color, alpha);
         }
 
         private void Render()
@@ -735,8 +735,12 @@ namespace NetSpeedFloat
 
             if (plan.HasHeader)
             {
-                DrawOverallText(g, plan.HeaderText, foreground);
-                DrawGraph(g, plan.HeaderGraph, _downHistory, _upHistory, foreground);
+                if (!_hasError)
+                {
+                    DrawWave(g, plan.Header, _downHistory, _upHistory, foreground);
+                    DrawTextScrim(g, plan.Header, foreground, WidgetPalette.TextScrimAlpha);
+                }
+                DrawOverallText(g, plan.Header, foreground);
             }
 
             float gap = WidgetLayout.Gap * _scale;
@@ -745,6 +749,16 @@ namespace NetSpeedFloat
                 SpeedRow row = _rows[i];
                 RowSlice slice = plan.Rows[i];
                 RowViewState state = GetRowState(row.Id);
+
+                if (row.ShowGraph && !_hasError)
+                {
+                    DrawWave(g, slice.Graph, state.Down, state.Up, foreground);
+                    DrawTextScrim(g, slice.Text, foreground, WidgetPalette.TextScrimAlpha);
+                    if (slice.HasLabel)
+                    {
+                        DrawTextScrim(g, slice.Label, foreground, WidgetPalette.LabelScrimAlpha);
+                    }
+                }
 
                 if (slice.HasLabel)
                 {
@@ -767,17 +781,12 @@ namespace NetSpeedFloat
 
                 DrawSpeedBlock(g, downBlock, "\u2193", state.DownText, DownColor, foreground);
                 DrawSpeedBlock(g, upBlock, "\u2191", state.UpText, UpColor, foreground);
-
-                if (slice.HasGraph)
-                {
-                    DrawGraph(g, slice.Graph, state.Down, state.Up, foreground);
-                }
             }
 
             DrawResizeGrip(g, width, height, foreground);
         }
 
-        /// <summary>Small total line above the overall graph.</summary>
+        /// <summary>Small total line inside the overall band; the wave is painted behind it.</summary>
         private void DrawOverallText(Graphics g, RectangleF rect, int foreground)
         {
             if (_fontUnit == null || rect.Width <= 0f || rect.Height <= 0f)
@@ -806,7 +815,7 @@ namespace NetSpeedFloat
                 return;
             }
 
-            using (SolidBrush brush = new SolidBrush(WithAlpha(isError ? ErrorColor : TextColor, foreground * 170 / 255)))
+            using (SolidBrush brush = new SolidBrush(WithAlpha(isError ? ErrorColor : TextColor, foreground * WidgetPalette.LabelAlpha / 255)))
             using (StringFormat format = new StringFormat(StringFormatFlags.NoWrap))
             {
                 format.Trimming = StringTrimming.EllipsisCharacter;
@@ -876,19 +885,12 @@ namespace NetSpeedFloat
             }
         }
 
-        /// <summary>Grid lines plus the download/upload curves, scaled to their own maximum.</summary>
-        private void DrawGraph(Graphics g, RectangleF plot, List<double> down, List<double> up, int foreground)
+        /// <summary>Filled, smoothed download/upload wave painted behind a row's text.</summary>
+        private void DrawWave(Graphics g, RectangleF area, List<double> down, List<double> up, int foreground)
         {
-            if (plot.Width <= 0f || plot.Height <= 0f)
+            if (area.Width < 2f || area.Height < 2f)
             {
                 return;
-            }
-
-            int grid = BackgroundAlpha * 42 / 255;
-            using (Pen gridPen = new Pen(WithAlpha(Color.White, grid), 1f))
-            {
-                g.DrawLine(gridPen, plot.Left, plot.Bottom, plot.Right, plot.Bottom);
-                g.DrawLine(gridPen, plot.Left, plot.Top + plot.Height / 2f, plot.Right, plot.Top + plot.Height / 2f);
             }
 
             double maximum = 1024.0;
@@ -907,51 +909,87 @@ namespace NetSpeedFloat
                 }
             }
 
-            DrawSeries(g, plot, down, maximum, DownColor, foreground);
-            DrawSeries(g, plot, up, maximum, UpColor, foreground);
+            // Leave some headroom above the peak so steady traffic does not hug the top edge.
+            maximum *= 1.15;
+
+            GraphicsState state = g.Save();
+            try
+            {
+                g.IntersectClip(area);
+                using (GraphicsPath downCurve = WaveGeometry.BuildCurve(area, down, maximum))
+                using (GraphicsPath upCurve = WaveGeometry.BuildCurve(area, up, maximum))
+                using (GraphicsPath downArea = WaveGeometry.BuildArea(area, down, maximum))
+                using (GraphicsPath upArea = WaveGeometry.BuildArea(area, up, maximum))
+                {
+                    FillWave(g, area, upArea, UpColor, foreground);
+                    FillWave(g, area, downArea, DownColor, foreground);
+                    StrokeWave(g, upCurve, UpColor, foreground);
+                    StrokeWave(g, downCurve, DownColor, foreground);
+                }
+            }
+            finally
+            {
+                g.Restore(state);
+            }
         }
 
-        private void DrawSeries(Graphics g, RectangleF plot, List<double> history, double maximum, Color color, int foreground)
+        private void FillWave(Graphics g, RectangleF area, GraphicsPath path, Color color, int foreground)
         {
-            if (history.Count == 0 || plot.Width <= 0 || plot.Height <= 0)
+            int top = foreground * WidgetPalette.WaveFillTopAlpha / 255;
+            int bottom = foreground * WidgetPalette.WaveFillBottomAlpha / 255;
+            using (LinearGradientBrush brush = new LinearGradientBrush(
+                area,
+                WithAlpha(color, top),
+                WithAlpha(color, bottom),
+                LinearGradientMode.Vertical))
+            {
+                g.FillPath(brush, path);
+            }
+        }
+
+        private void StrokeWave(Graphics g, GraphicsPath path, Color color, int foreground)
+        {
+            int alpha = foreground * WidgetPalette.WaveStrokeAlpha / 255;
+            if (alpha <= 0)
             {
                 return;
             }
 
-            float step = plot.Width / (HistoryCount - 1);
-            float startX = plot.Right - (history.Count - 1) * step;
-            PointF[] points = new PointF[history.Count];
-
-            for (int i = 0; i < history.Count; i++)
-            {
-                double value = history[i];
-                if (value < 0 || double.IsNaN(value) || double.IsInfinity(value))
-                {
-                    value = 0;
-                }
-                float ratio = maximum <= 0 ? 0f : (float)(value / maximum);
-                float x = startX + i * step;
-                float y = plot.Bottom - ratio * (plot.Height - 2f) - 1f;
-                points[i] = new PointF(x, y);
-            }
-
-            using (Pen pen = new Pen(WithAlpha(color, foreground * 225 / 255), Math.Max(1f, 1.5f * _scale)))
+            using (Pen pen = new Pen(WithAlpha(color, alpha), Math.Max(1f, 1.3f * _scale)))
             {
                 pen.LineJoin = LineJoin.Round;
                 pen.StartCap = LineCap.Round;
                 pen.EndCap = LineCap.Round;
+                g.DrawPath(pen, path);
+            }
+        }
 
-                if (points.Length >= 2)
-                {
-                    g.DrawLines(pen, points);
-                }
-                else
-                {
-                    using (SolidBrush dot = new SolidBrush(WithAlpha(color, foreground * 225 / 255)))
-                    {
-                        g.FillEllipse(dot, points[0].X - 2f * _scale, points[0].Y - 2f * _scale, 4f * _scale, 4f * _scale);
-                    }
-                }
+        /// <summary>
+        /// Soft dark plate behind the numbers. The wave still shows above and below it, but the
+        /// glyphs always sit on something close to the panel colour, so they stay readable.
+        /// </summary>
+        private void DrawTextScrim(Graphics g, RectangleF area, int foreground, int maxAlpha)
+        {
+            if (area.Width <= 0f || area.Height <= 0f)
+            {
+                return;
+            }
+
+            int alpha = foreground * maxAlpha / 255;
+            if (alpha <= 0)
+            {
+                return;
+            }
+
+            Color scrim = WithAlpha(BackgroundColor, alpha);
+            using (LinearGradientBrush brush = new LinearGradientBrush(
+                area, Color.Transparent, scrim, LinearGradientMode.Vertical))
+            {
+                ColorBlend blend = new ColorBlend(4);
+                blend.Positions = new float[] { 0f, 0.2f, 0.8f, 1f };
+                blend.Colors = new Color[] { Color.Transparent, scrim, scrim, Color.Transparent };
+                brush.InterpolationColors = blend;
+                g.FillRectangle(brush, area);
             }
         }
 

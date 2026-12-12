@@ -15,7 +15,7 @@ namespace NetSpeedFloat
         public const int DefaultWidth = 244;
 
         /// <summary>Design height of the default configuration (one row plus the overall block).</summary>
-        public const int DefaultHeight = 98;
+        public const int DefaultHeight = 88;
 
         public const int MinWidth = 170;
         public const int MaxWidth = 960;

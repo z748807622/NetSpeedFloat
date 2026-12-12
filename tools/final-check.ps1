@@ -28,7 +28,7 @@ $preview = Join-Path $root 'docs\preview.png'
 
 $working = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
 $left = $working.Right - 244 - 24
-$top = $working.Bottom - 98 - 24
+$top = $working.Bottom - 88 - 24
 
 $process = $null
 try {
@@ -42,10 +42,15 @@ try {
         'topmost=1',
         'locked=0',
         'width=244',
-        'height=98',
+        'height=88',
         'bgopacity=94',
         'textopacity=100',
-        'overallgraph=1'
+        'overallgraph=1',
+        '[row0]',
+        'label=',
+        'all=1',
+        'graph=1',
+        'adapters='
     )
 
     $process = [System.Diagnostics.Process]::Start($exe)

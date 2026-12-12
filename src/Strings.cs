@@ -65,7 +65,7 @@ namespace NetSpeedFloat
 
         public static string MenuRowsTip
         {
-            get { return L("每行的网卡、别名、趋势图与顺序；顶部整体区开关", "Adapters, alias, graph and order per row; overall block switch"); }
+            get { return L("每行的网卡、别名、背景波浪与顺序；顶部整体区开关", "Adapters, alias, wave and order per row; overall block switch"); }
         }
 
         public static string MenuAppearance { get { return L("外观设置…", "Appearance…"); } }
@@ -164,7 +164,7 @@ namespace NetSpeedFloat
             get { return L("自动包含全部网卡（含以后新增）", "Include all adapters (incl. new)"); }
         }
 
-        public static string ShowRowGraph { get { return L("显示这一行的趋势图", "Show this row's graph"); } }
+        public static string ShowRowGraph { get { return L("显示这一行的背景波浪", "Show this row's background wave"); } }
 
         public static string RowsHint
         {
@@ -173,7 +173,7 @@ namespace NetSpeedFloat
 
         public static string ShowOverallGraph
         {
-            get { return L("顶部显示整体速度（小号总速 + 趋势图）", "Show the overall speed on top (total + graph)"); }
+            get { return L("顶部显示整体速度（总速 + 背景波浪）", "Show overall speed on top (total + background wave)"); }
         }
 
         public static string TooManyRows { get { return L("最多只能添加 {0} 行。", "You can add at most {0} rows."); } }

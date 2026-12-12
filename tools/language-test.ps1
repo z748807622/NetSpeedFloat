@@ -121,7 +121,7 @@ function Read-Language {
 function Start-Widget([string]$language) {
     Set-Content -LiteralPath $ini -Encoding ASCII -Value @(
         'left=460', 'top=300', 'topmost=1', 'locked=0',
-        'width=244', 'height=98', 'bgopacity=94', 'textopacity=100',
+        'width=244', 'height=88', 'bgopacity=94', 'textopacity=100',
         'overallgraph=1', ('language=' + $language)
     )
     $p = [System.Diagnostics.Process]::Start($exe)

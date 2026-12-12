@@ -25,6 +25,7 @@ namespace NetSpeedFloat
         /// <summary>Interface ids used when <see cref="AllAdapters"/> is false.</summary>
         public List<string> AdapterIds = new List<string>();
 
+        /// <summary>True to paint this row's trend as a filled wave behind its text.</summary>
         public bool ShowGraph;
 
         public SpeedRow Clone()

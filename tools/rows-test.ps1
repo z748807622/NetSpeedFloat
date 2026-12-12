@@ -144,14 +144,14 @@ try {
         'topmost=1',
         'locked=0',
         'width=300',
-        'height=245',
+        'height=212',
         'bgopacity=94',
         'textopacity=100',
         'overallgraph=1',
         '[row0]',
         'label=全部',
         'all=1',
-        'graph=0',
+        'graph=1',
         'adapters=',
         '[row1]',
         ('label=' + $safeNameA),
@@ -166,7 +166,9 @@ try {
     ) -join "`r`n"
     $widget = Start-Widget $config
     Write-Host ('three-row widget: {0}x{1} at {2},{3}' -f $widget.Width, $widget.Height, $widget.Left, $widget.Top)
-    Write-Host ('expected 300x245 : ' + (($widget.Width -eq 300) -and ($widget.Height -eq 245)))
+    Write-Host ('expected 300x212 : ' + (($widget.Width -eq 300) -and ($widget.Height -eq 212)))
+    Start-Sleep -Seconds 20
+    [System.Windows.Forms.Application]::DoEvents()
     Save-WindowShot $widget.Left $widget.Top $widget.Width $widget.Height (Join-Path $outDir 'rows.png')
 
     # ---------------------------------------------------------------- row dialog

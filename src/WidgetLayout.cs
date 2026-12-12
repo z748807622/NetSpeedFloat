@@ -18,8 +18,7 @@ namespace NetSpeedFloat
     internal sealed class WidgetLayoutPlan
     {
         public bool HasHeader;
-        public RectangleF HeaderText;
-        public RectangleF HeaderGraph;
+        public RectangleF Header;
         public RowSlice[] Rows;
     }
 
@@ -34,38 +33,30 @@ namespace NetSpeedFloat
         public const float PadY = 12f;
         public const float Gap = 4f;
 
-        public const float HeaderTextHeight = 14f;
-        public const float HeaderTextGap = 2f;
-        public const float HeaderGraphHeight = 20f;
+        /// <summary>Height of the overall-speed band; its text is centred and the wave fills it.</summary>
+        public const float HeaderHeight = 26f;
 
         public const float RowLabelHeight = 14f;
         public const float RowLabelGap = 2f;
         public const float RowTextHeight = 34f;
-        public const float RowGraphGap = 3f;
-        public const float RowGraphHeight = 20f;
 
         /// <summary>Height in design units that the given configuration wants.</summary>
-        public static float LogicalHeight(bool showHeader, bool showLabels, IList<bool> rowGraphs)
+        public static float LogicalHeight(bool showHeader, bool showLabels, int rowCount)
         {
             float height = PadY * 2f;
             if (showHeader)
             {
-                height += HeaderTextHeight + HeaderTextGap + HeaderGraphHeight + Gap;
+                height += HeaderHeight + Gap;
             }
 
-            int count = rowGraphs == null ? 0 : rowGraphs.Count;
-            for (int i = 0; i < count; i++)
+            for (int i = 0; i < rowCount; i++)
             {
                 if (showLabels)
                 {
                     height += RowLabelHeight + RowLabelGap;
                 }
                 height += RowTextHeight;
-                if (rowGraphs[i])
-                {
-                    height += RowGraphGap + RowGraphHeight;
-                }
-                if (i < count - 1)
+                if (i < rowCount - 1)
                 {
                     height += Gap;
                 }
@@ -75,9 +66,9 @@ namespace NetSpeedFloat
         }
 
         /// <summary>Design units to device pixels: height / required height, kept in a sane range.</summary>
-        public static float Scale(float height, bool showHeader, bool showLabels, IList<bool> rowGraphs)
+        public static float Scale(float height, bool showHeader, bool showLabels, int rowCount)
         {
-            float logical = LogicalHeight(showHeader, showLabels, rowGraphs);
+            float logical = LogicalHeight(showHeader, showLabels, rowCount);
             if (logical <= 0f)
             {
                 return 1f;
@@ -105,7 +96,7 @@ namespace NetSpeedFloat
             int count = rowGraphs == null ? 0 : rowGraphs.Count;
             plan.Rows = new RowSlice[count];
 
-            float scale = Scale(height, showHeader, showLabels, rowGraphs);
+            float scale = Scale(height, showHeader, showLabels, count);
             float padX = PadX * scale;
             float padY = PadY * scale;
             float gap = Gap * scale;
@@ -120,15 +111,14 @@ namespace NetSpeedFloat
             if (showHeader)
             {
                 plan.HasHeader = true;
-                plan.HeaderText = new RectangleF(padX, y, innerWidth, HeaderTextHeight * scale);
-                y += HeaderTextHeight * scale + HeaderTextGap * scale;
-                plan.HeaderGraph = new RectangleF(padX, y, innerWidth, HeaderGraphHeight * scale);
-                y += HeaderGraphHeight * scale + gap;
+                plan.Header = new RectangleF(padX, y, innerWidth, HeaderHeight * scale);
+                y += (HeaderHeight + Gap) * scale;
             }
 
             for (int i = 0; i < count; i++)
             {
                 RowSlice slice = new RowSlice();
+                float blockTop = y;
                 if (showLabels)
                 {
                     slice.HasLabel = true;
@@ -139,13 +129,9 @@ namespace NetSpeedFloat
                 slice.Text = new RectangleF(padX, y, innerWidth, RowTextHeight * scale);
                 y += RowTextHeight * scale;
 
-                if (rowGraphs[i])
-                {
-                    y += RowGraphGap * scale;
-                    slice.HasGraph = true;
-                    slice.Graph = new RectangleF(padX, y, innerWidth, RowGraphHeight * scale);
-                    y += RowGraphHeight * scale;
-                }
+                // The wave is painted behind the whole block: alias plus numbers.
+                slice.HasGraph = rowGraphs[i];
+                slice.Graph = new RectangleF(padX, blockTop, innerWidth, y - blockTop);
 
                 plan.Rows[i] = slice;
                 if (i < count - 1)
