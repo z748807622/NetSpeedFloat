@@ -403,5 +403,3 @@ network_speed\
 ## 许可证
 
 [MIT](LICENSE)：可以自由使用、修改、分发，也可以商用，保留版权声明即可。
-
-> 版权人一栏现在写的是 `NetSpeedFloat contributors`，想换成你的名字/ID 就改 `LICENSE` 第 3 行。
