@@ -24,12 +24,6 @@ namespace NetSpeedFloat
         private const int GripLogical = 18;
         private const int AdapterRefreshTicks = 30;
 
-        private static readonly Color BackgroundColor = Color.FromArgb(24, 28, 36);
-        private static readonly Color DownColor = Color.FromArgb(74, 222, 128);
-        private static readonly Color UpColor = Color.FromArgb(251, 146, 60);
-        private static readonly Color TextColor = Color.FromArgb(229, 231, 235);
-        private static readonly Color ErrorColor = Color.FromArgb(230, 248, 113, 113);
-
         /// <summary>Per-row runtime data: its curve and the formatted numbers.</summary>
         private sealed class RowViewState
         {
@@ -74,6 +68,13 @@ namespace NetSpeedFloat
         private IntPtr _trayIconHandle = IntPtr.Zero;
 
         private Bitmap _buffer;
+        private Bitmap _captureBuffer;
+        private bool _hasPushedFrame;
+        private Rectangle _lastPushedBounds;
+        private int _lastPushedBgAlpha = -1;
+        private bool _hasEvaluatedTheme;
+        private bool _isLightBackground;
+        private int _lastDragThemeTick;
         private bool _layeredOk = true;
         private bool _layeredErrorLogged;
 
@@ -112,7 +113,7 @@ namespace NetSpeedFloat
             ShowInTaskbar = false;
             StartPosition = FormStartPosition.Manual;
             AutoScaleMode = AutoScaleMode.None;
-            BackColor = BackgroundColor;
+            BackColor = WidgetTheme.PanelColor;
             TopMost = _topMost;
             DoubleBuffered = true;
             SetStyle(
@@ -180,7 +181,12 @@ namespace NetSpeedFloat
         protected override void OnVisibleChanged(EventArgs e)
         {
             base.OnVisibleChanged(e);
-            if (Visible && IsHandleCreated)
+            if (!Visible)
+            {
+                _hasPushedFrame = false;
+                return;
+            }
+            if (IsHandleCreated)
             {
                 ApplyClickThrough(_locked);
                 Render();
@@ -276,6 +282,20 @@ namespace NetSpeedFloat
                 Point screenPoint = PointToScreen(new Point(e.X, e.Y));
                 Location = new Point(screenPoint.X - _dragOffset.X, screenPoint.Y - _dragOffset.Y);
                 ClampToDesktop();
+                if (BackgroundAlpha <= WidgetTheme.MaxUnblendAlpha)
+                {
+                    int nowTick = Environment.TickCount;
+                    if (unchecked(nowTick - _lastDragThemeTick) >= 100)
+                    {
+                        _lastDragThemeTick = nowTick;
+                        bool prev = _isLightBackground;
+                        UpdateThemeFromBackdrop(BackgroundAlpha);
+                        if (prev != _isLightBackground)
+                        {
+                            Render();
+                        }
+                    }
+                }
                 return;
             }
 
@@ -297,6 +317,7 @@ namespace NetSpeedFloat
             {
                 _dragging = false;
                 Capture = false;
+                Render();
                 SaveState();
             }
         }
@@ -364,6 +385,12 @@ namespace NetSpeedFloat
                 {
                     _buffer.Dispose();
                     _buffer = null;
+                }
+
+                if (_captureBuffer != null)
+                {
+                    _captureBuffer.Dispose();
+                    _captureBuffer = null;
                 }
 
                 DisposeFonts();
@@ -683,6 +710,8 @@ namespace NetSpeedFloat
             }
 
             UpdateScale();
+            int backgroundAlpha = BackgroundAlpha;
+            UpdateThemeFromBackdrop(backgroundAlpha);
 
             if (_buffer == null || _buffer.Width != width || _buffer.Height != height)
             {
@@ -704,7 +733,12 @@ namespace NetSpeedFloat
 
             if (_layeredOk)
             {
-                PushLayeredWindow(_buffer);
+                if (PushLayeredWindow(_buffer))
+                {
+                    _hasPushedFrame = true;
+                    _lastPushedBounds = Bounds;
+                    _lastPushedBgAlpha = backgroundAlpha;
+                }
             }
             else
             {
@@ -712,15 +746,312 @@ namespace NetSpeedFloat
             }
         }
 
+        private void UpdateThemeFromBackdrop(int newBackgroundAlpha)
+        {
+            if (newBackgroundAlpha > WidgetTheme.MaxUnblendAlpha)
+            {
+                _isLightBackground = false;
+                _hasEvaluatedTheme = true;
+                return;
+            }
+
+            try
+            {
+                Rectangle bounds = Bounds;
+                if (bounds.Width <= 0 || bounds.Height <= 0)
+                {
+                    return;
+                }
+
+                Rectangle surfaceRect = _hasPushedFrame
+                    ? new Rectangle(Location.X, Location.Y, _lastPushedBounds.Width, _lastPushedBounds.Height)
+                    : Rectangle.Empty;
+
+                List<double> luminances = (_hasPushedFrame && _lastPushedBgAlpha > WidgetTheme.MaxUnblendAlpha)
+                    ? SamplePerimeterLuminances(surfaceRect, newBackgroundAlpha)
+                    : SampleInteriorLuminances(bounds, surfaceRect, newBackgroundAlpha);
+
+                if (luminances.Count == 0)
+                {
+                    return;
+                }
+
+                double effective = TrimmedMean(luminances);
+                _isLightBackground = WidgetTheme.ChooseLightTheme(effective, _hasEvaluatedTheme, _isLightBackground);
+                _hasEvaluatedTheme = true;
+            }
+            catch
+            {
+                // Keep the previous theme if screen capture is temporarily unavailable.
+            }
+        }
+
+        private List<double> SampleInteriorLuminances(Rectangle bounds, Rectangle surfaceRect, int newBackgroundAlpha)
+        {
+            List<double> pure = new List<double>();
+            List<double> fallback = new List<double>();
+
+            Rectangle captureRect = Rectangle.Intersect(bounds, SystemInformation.VirtualScreen);
+            if (captureRect.Width <= 0 || captureRect.Height <= 0)
+            {
+                return pure;
+            }
+
+            if (!CaptureScreenRegion(captureRect))
+            {
+                return pure;
+            }
+
+            BitmapData screenData = _captureBuffer.LockBits(
+                new Rectangle(0, 0, captureRect.Width, captureRect.Height),
+                ImageLockMode.ReadOnly,
+                PixelFormat.Format32bppRgb);
+
+            BitmapData bufData = null;
+            bool hasSurface = _hasPushedFrame && _buffer != null && surfaceRect.Width > 0 && surfaceRect.Height > 0;
+            if (hasSurface)
+            {
+                bufData = _buffer.LockBits(
+                    new Rectangle(0, 0, _buffer.Width, _buffer.Height),
+                    ImageLockMode.ReadOnly,
+                    PixelFormat.Format32bppPArgb);
+            }
+
+            try
+            {
+                const int cols = 7;
+                const int rows = 4;
+                for (int r = 0; r < rows; r++)
+                {
+                    int localY = (int)Math.Round(bounds.Height * (0.15 + 0.70 * r / (rows - 1)));
+                    int screenY = bounds.Y + Settings.Clamp(localY, 0, bounds.Height - 1);
+                    if (screenY < captureRect.Top || screenY >= captureRect.Bottom)
+                    {
+                        continue;
+                    }
+
+                    for (int c = 0; c < cols; c++)
+                    {
+                        int localX = (int)Math.Round(bounds.Width * (0.10 + 0.80 * c / (cols - 1)));
+                        int screenX = bounds.X + Settings.Clamp(localX, 0, bounds.Width - 1);
+                        if (screenX < captureRect.Left || screenX >= captureRect.Right)
+                        {
+                            continue;
+                        }
+
+                        int capX = screenX - captureRect.Left;
+                        int capY = screenY - captureRect.Top;
+                        int sp = Marshal.ReadInt32(screenData.Scan0, capY * screenData.Stride + capX * 4);
+                        byte sr = (byte)((sp >> 16) & 0xFF);
+                        byte sg = (byte)((sp >> 8) & 0xFF);
+                        byte sb = (byte)(sp & 0xFF);
+
+                        if (hasSurface && surfaceRect.Contains(screenX, screenY))
+                        {
+                            int bx = screenX - surfaceRect.X;
+                            int by = screenY - surfaceRect.Y;
+                            if (bx >= 0 && bx < _buffer.Width && by >= 0 && by < _buffer.Height)
+                            {
+                                int bp = Marshal.ReadInt32(bufData.Scan0, by * bufData.Stride + bx * 4);
+                                byte ba = (byte)((bp >> 24) & 0xFF);
+                                byte br = (byte)((bp >> 16) & 0xFF);
+                                byte bg = (byte)((bp >> 8) & 0xFF);
+                                byte bb = (byte)(bp & 0xFF);
+
+                                if (ba <= WidgetTheme.MaxUnblendAlpha)
+                                {
+                                    Color backdrop = WidgetTheme.Unblend(sr, sg, sb, br, bg, bb, ba);
+                                    double lum = WidgetTheme.EffectiveLuminance(backdrop, WidgetTheme.PanelColor, newBackgroundAlpha);
+                                    if (Math.Abs(ba - _lastPushedBgAlpha) <= 2)
+                                    {
+                                        pure.Add(lum);
+                                    }
+                                    else
+                                    {
+                                        fallback.Add(lum);
+                                    }
+                                }
+                                continue;
+                            }
+                        }
+
+                        Color direct = Color.FromArgb(sr, sg, sb);
+                        pure.Add(WidgetTheme.EffectiveLuminance(direct, WidgetTheme.PanelColor, newBackgroundAlpha));
+                    }
+                }
+            }
+            finally
+            {
+                if (bufData != null)
+                {
+                    _buffer.UnlockBits(bufData);
+                }
+                _captureBuffer.UnlockBits(screenData);
+            }
+
+            if (pure.Count >= 4)
+            {
+                return pure;
+            }
+            for (int i = 0; i < fallback.Count; i++)
+            {
+                pure.Add(fallback[i]);
+            }
+            return pure;
+        }
+
+        private List<double> SamplePerimeterLuminances(Rectangle surfaceRect, int newBackgroundAlpha)
+        {
+            List<double> samples = new List<double>();
+            Rectangle expanded = Rectangle.Inflate(surfaceRect, 4, 4);
+            Rectangle captureRect = Rectangle.Intersect(expanded, SystemInformation.VirtualScreen);
+            if (captureRect.Width <= 0 || captureRect.Height <= 0)
+            {
+                return samples;
+            }
+
+            if (!CaptureScreenRegion(captureRect))
+            {
+                return samples;
+            }
+
+            BitmapData screenData = _captureBuffer.LockBits(
+                new Rectangle(0, 0, captureRect.Width, captureRect.Height),
+                ImageLockMode.ReadOnly,
+                PixelFormat.Format32bppRgb);
+
+            try
+            {
+                const int steps = 6;
+                int topY = surfaceRect.Top - 3;
+                int bottomY = surfaceRect.Bottom + 2;
+                int leftX = surfaceRect.Left - 3;
+                int rightX = surfaceRect.Right + 2;
+
+                for (int i = 0; i < steps; i++)
+                {
+                    int x = surfaceRect.Left + (int)Math.Round(surfaceRect.Width * (0.1 + 0.8 * i / (steps - 1)));
+                    AddPerimeterSample(screenData, captureRect, surfaceRect, x, topY, newBackgroundAlpha, samples);
+                    AddPerimeterSample(screenData, captureRect, surfaceRect, x, bottomY, newBackgroundAlpha, samples);
+
+                    int y = surfaceRect.Top + (int)Math.Round(surfaceRect.Height * (0.15 + 0.70 * i / (steps - 1)));
+                    AddPerimeterSample(screenData, captureRect, surfaceRect, leftX, y, newBackgroundAlpha, samples);
+                    AddPerimeterSample(screenData, captureRect, surfaceRect, rightX, y, newBackgroundAlpha, samples);
+                }
+            }
+            finally
+            {
+                _captureBuffer.UnlockBits(screenData);
+            }
+
+            return samples;
+        }
+
+        private static void AddPerimeterSample(
+            BitmapData screenData,
+            Rectangle captureRect,
+            Rectangle surfaceRect,
+            int screenX,
+            int screenY,
+            int newBackgroundAlpha,
+            List<double> samples)
+        {
+            if (surfaceRect.Contains(screenX, screenY) || !captureRect.Contains(screenX, screenY))
+            {
+                return;
+            }
+            int cx = screenX - captureRect.Left;
+            int cy = screenY - captureRect.Top;
+            int pixel = Marshal.ReadInt32(screenData.Scan0, cy * screenData.Stride + cx * 4);
+            Color backdrop = Color.FromArgb(
+                (byte)((pixel >> 16) & 0xFF),
+                (byte)((pixel >> 8) & 0xFF),
+                (byte)(pixel & 0xFF));
+            samples.Add(WidgetTheme.EffectiveLuminance(backdrop, WidgetTheme.PanelColor, newBackgroundAlpha));
+        }
+
+        private bool CaptureScreenRegion(Rectangle screenRect)
+        {
+            if (_captureBuffer == null || _captureBuffer.Width != screenRect.Width || _captureBuffer.Height != screenRect.Height)
+            {
+                if (_captureBuffer != null)
+                {
+                    _captureBuffer.Dispose();
+                }
+                _captureBuffer = new Bitmap(screenRect.Width, screenRect.Height, PixelFormat.Format32bppRgb);
+            }
+
+            IntPtr screenDc = NativeMethods.GetDC(IntPtr.Zero);
+            if (screenDc == IntPtr.Zero)
+            {
+                return false;
+            }
+
+            try
+            {
+                using (Graphics g = Graphics.FromImage(_captureBuffer))
+                {
+                    IntPtr destDc = g.GetHdc();
+                    try
+                    {
+                        return NativeMethods.BitBlt(
+                            destDc,
+                            0,
+                            0,
+                            screenRect.Width,
+                            screenRect.Height,
+                            screenDc,
+                            screenRect.Left,
+                            screenRect.Top,
+                            NativeMethods.SRCCOPY);
+                    }
+                    finally
+                    {
+                        g.ReleaseHdc(destDc);
+                    }
+                }
+            }
+            finally
+            {
+                NativeMethods.ReleaseDC(IntPtr.Zero, screenDc);
+            }
+        }
+
+        private static double TrimmedMean(List<double> values)
+        {
+            values.Sort();
+            int count = values.Count;
+            if (count <= 2)
+            {
+                double sum = 0;
+                for (int i = 0; i < count; i++)
+                {
+                    sum += values[i];
+                }
+                return sum / count;
+            }
+
+            int trim = count / 4;
+            int start = trim;
+            int end = count - trim;
+            double total = 0;
+            for (int i = start; i < end; i++)
+            {
+                total += values[i];
+            }
+            return total / (end - start);
+        }
+
         private void DrawContent(Graphics g, int width, int height)
         {
             int background = BackgroundAlpha;
             int foreground = ForegroundAlpha;
+            WidgetPalette palette = WidgetTheme.GetPalette(_isLightBackground);
 
             RectangleF outer = new RectangleF(0.5f, 0.5f, width - 1f, height - 1f);
             using (GraphicsPath path = CreateRoundedPath(outer, 13f * _scale))
-            using (SolidBrush backgroundBrush = new SolidBrush(WithAlpha(BackgroundColor, background)))
-            using (Pen border = new Pen(WithAlpha(Color.White, background * 55 / 255), 1f))
+            using (SolidBrush backgroundBrush = new SolidBrush(WithAlpha(WidgetTheme.PanelColor, background)))
+            using (Pen border = new Pen(WithAlpha(palette.ChromeColor, background * palette.BorderAlphaScale / 255), 1f))
             {
                 g.FillPath(backgroundBrush, path);
                 g.DrawPath(border, path);
@@ -735,8 +1066,8 @@ namespace NetSpeedFloat
 
             if (plan.HasHeader)
             {
-                DrawOverallText(g, plan.HeaderText, foreground);
-                DrawGraph(g, plan.HeaderGraph, _downHistory, _upHistory, foreground);
+                DrawOverallText(g, plan.HeaderText, palette, foreground);
+                DrawGraph(g, plan.HeaderGraph, _downHistory, _upHistory, palette, foreground);
             }
 
             float gap = WidgetLayout.Gap * _scale;
@@ -754,6 +1085,7 @@ namespace NetSpeedFloat
                         slice.Label,
                         showError ? Strings.ReadFailed : SpeedRows.ResolveLabel(row, _adapters),
                         showError,
+                        palette,
                         foreground);
                 }
 
@@ -765,20 +1097,20 @@ namespace NetSpeedFloat
                 RectangleF downBlock = new RectangleF(slice.Text.Left, slice.Text.Top, half, slice.Text.Height);
                 RectangleF upBlock = new RectangleF(slice.Text.Left + half + gap, slice.Text.Top, half, slice.Text.Height);
 
-                DrawSpeedBlock(g, downBlock, "\u2193", state.DownText, DownColor, foreground);
-                DrawSpeedBlock(g, upBlock, "\u2191", state.UpText, UpColor, foreground);
+                DrawSpeedBlock(g, downBlock, "\u2193", state.DownText, palette.TextColor, palette.DownColor, foreground);
+                DrawSpeedBlock(g, upBlock, "\u2191", state.UpText, palette.TextColor, palette.UpColor, foreground);
 
                 if (slice.HasGraph)
                 {
-                    DrawGraph(g, slice.Graph, state.Down, state.Up, foreground);
+                    DrawGraph(g, slice.Graph, state.Down, state.Up, palette, foreground);
                 }
             }
 
-            DrawResizeGrip(g, width, height, foreground);
+            DrawResizeGrip(g, width, height, palette, foreground);
         }
 
         /// <summary>Small total line above the overall graph.</summary>
-        private void DrawOverallText(Graphics g, RectangleF rect, int foreground)
+        private void DrawOverallText(Graphics g, RectangleF rect, WidgetPalette palette, int foreground)
         {
             if (_fontUnit == null || rect.Width <= 0f || rect.Height <= 0f)
             {
@@ -789,7 +1121,8 @@ namespace NetSpeedFloat
                 ? Strings.ReadFailed
                 : Strings.TotalPrefix + " \u2193 " + _overallDownText + "   \u2191 " + _overallUpText;
 
-            using (SolidBrush brush = new SolidBrush(WithAlpha(_hasError ? ErrorColor : TextColor, foreground * 205 / 255)))
+            Color color = _hasError ? palette.ErrorColor : palette.TextColor;
+            using (SolidBrush brush = new SolidBrush(WithAlpha(color, foreground * palette.OverallTextAlphaScale / 255)))
             using (StringFormat format = new StringFormat(StringFormatFlags.NoWrap))
             {
                 format.Trimming = StringTrimming.EllipsisCharacter;
@@ -799,14 +1132,15 @@ namespace NetSpeedFloat
             }
         }
 
-        private void DrawRowLabel(Graphics g, RectangleF rect, string text, bool isError, int foreground)
+        private void DrawRowLabel(Graphics g, RectangleF rect, string text, bool isError, WidgetPalette palette, int foreground)
         {
             if (_fontUnit == null || rect.Width <= 0f || rect.Height <= 0f)
             {
                 return;
             }
 
-            using (SolidBrush brush = new SolidBrush(WithAlpha(isError ? ErrorColor : TextColor, foreground * 170 / 255)))
+            Color color = isError ? palette.ErrorColor : palette.TextColor;
+            using (SolidBrush brush = new SolidBrush(WithAlpha(color, foreground * palette.RowLabelAlphaScale / 255)))
             using (StringFormat format = new StringFormat(StringFormatFlags.NoWrap))
             {
                 format.Trimming = StringTrimming.EllipsisCharacter;
@@ -816,7 +1150,14 @@ namespace NetSpeedFloat
             }
         }
 
-        private void DrawSpeedBlock(Graphics g, RectangleF block, string arrow, string text, Color color, int foreground)
+        private void DrawSpeedBlock(
+            Graphics g,
+            RectangleF block,
+            string arrow,
+            string text,
+            Color textColor,
+            Color accentColor,
+            int foreground)
         {
             if (_fontValue == null || _fontUnit == null || _fontArrow == null)
             {
@@ -851,20 +1192,20 @@ namespace NetSpeedFloat
             float groupLeft = block.Left + Math.Max(0f, (block.Width - groupWidth) / 2f);
             float centerY = block.Top + block.Height / 2f;
 
-            using (SolidBrush arrowBrush = new SolidBrush(WithAlpha(color, foreground * 210 / 255)))
+            using (SolidBrush arrowBrush = new SolidBrush(WithAlpha(accentColor, foreground * 210 / 255)))
             {
                 g.DrawString(arrow, _fontArrow, arrowBrush, groupLeft, centerY - arrowSize.Height / 2f);
             }
 
             float valueLeft = groupLeft + arrowSize.Width + arrowGap;
-            using (SolidBrush valueBrush = new SolidBrush(WithAlpha(TextColor, foreground)))
+            using (SolidBrush valueBrush = new SolidBrush(WithAlpha(textColor, foreground)))
             {
                 g.DrawString(value, _fontValue, valueBrush, valueLeft, centerY - valueSize.Height / 2f);
             }
 
             if (unit.Length > 0)
             {
-                using (SolidBrush unitBrush = new SolidBrush(WithAlpha(color, foreground * 205 / 255)))
+                using (SolidBrush unitBrush = new SolidBrush(WithAlpha(accentColor, foreground * 205 / 255)))
                 {
                     g.DrawString(
                         unit,
@@ -877,18 +1218,27 @@ namespace NetSpeedFloat
         }
 
         /// <summary>Grid lines plus the download/upload curves, scaled to their own maximum.</summary>
-        private void DrawGraph(Graphics g, RectangleF plot, List<double> down, List<double> up, int foreground)
+        private void DrawGraph(
+            Graphics g,
+            RectangleF plot,
+            List<double> down,
+            List<double> up,
+            WidgetPalette palette,
+            int foreground)
         {
             if (plot.Width <= 0f || plot.Height <= 0f)
             {
                 return;
             }
 
-            int grid = BackgroundAlpha * 42 / 255;
-            using (Pen gridPen = new Pen(WithAlpha(Color.White, grid), 1f))
+            int grid = BackgroundAlpha * palette.GridAlphaScale / 255;
+            if (grid > 0)
             {
-                g.DrawLine(gridPen, plot.Left, plot.Bottom, plot.Right, plot.Bottom);
-                g.DrawLine(gridPen, plot.Left, plot.Top + plot.Height / 2f, plot.Right, plot.Top + plot.Height / 2f);
+                using (Pen gridPen = new Pen(WithAlpha(palette.ChromeColor, grid), 1f))
+                {
+                    g.DrawLine(gridPen, plot.Left, plot.Bottom, plot.Right, plot.Bottom);
+                    g.DrawLine(gridPen, plot.Left, plot.Top + plot.Height / 2f, plot.Right, plot.Top + plot.Height / 2f);
+                }
             }
 
             double maximum = 1024.0;
@@ -907,8 +1257,8 @@ namespace NetSpeedFloat
                 }
             }
 
-            DrawSeries(g, plot, down, maximum, DownColor, foreground);
-            DrawSeries(g, plot, up, maximum, UpColor, foreground);
+            DrawSeries(g, plot, down, maximum, palette.DownColor, foreground);
+            DrawSeries(g, plot, up, maximum, palette.UpColor, foreground);
         }
 
         private void DrawSeries(Graphics g, RectangleF plot, List<double> history, double maximum, Color color, int foreground)
@@ -956,9 +1306,9 @@ namespace NetSpeedFloat
         }
 
         /// <summary>Small corner dots so the resize hot spot is discoverable.</summary>
-        private void DrawResizeGrip(Graphics g, int width, int height, int foreground)
+        private void DrawResizeGrip(Graphics g, int width, int height, WidgetPalette palette, int foreground)
         {
-            int alpha = foreground * 70 / 255;
+            int alpha = foreground * palette.GripAlphaScale / 255;
             if (alpha <= 0)
             {
                 return;
@@ -966,7 +1316,7 @@ namespace NetSpeedFloat
 
             float step = 4f * _scale;
             float radius = Math.Max(0.8f, 1.1f * _scale);
-            using (SolidBrush dot = new SolidBrush(WithAlpha(Color.White, alpha)))
+            using (SolidBrush dot = new SolidBrush(WithAlpha(palette.ChromeColor, alpha)))
             {
                 for (int i = 0; i < 3; i++)
                 {
@@ -978,12 +1328,12 @@ namespace NetSpeedFloat
             }
         }
 
-        private void PushLayeredWindow(Bitmap bitmap)
+        private bool PushLayeredWindow(Bitmap bitmap)
         {
             IntPtr screenDc = NativeMethods.GetDC(IntPtr.Zero);
             if (screenDc == IntPtr.Zero)
             {
-                return;
+                return false;
             }
 
             IntPtr memoryDc = NativeMethods.CreateCompatibleDC(screenDc);
@@ -1025,6 +1375,8 @@ namespace NetSpeedFloat
                     }
                     ApplyFallbackOpacity();
                 }
+
+                return updated;
             }
             finally
             {
@@ -1788,7 +2140,7 @@ namespace NetSpeedFloat
                     g.DrawPath(border, path);
                 }
 
-                using (Pen down = new Pen(DownColor, 2.4f))
+                using (Pen down = new Pen(WidgetTheme.DarkBackground.DownColor, 2.4f))
                 {
                     down.StartCap = LineCap.Round;
                     down.EndCap = LineCap.Round;
@@ -1798,7 +2150,7 @@ namespace NetSpeedFloat
                     g.DrawLine(down, 15f, 17f, 11f, 21f);
                 }
 
-                using (Pen up = new Pen(UpColor, 2.4f))
+                using (Pen up = new Pen(WidgetTheme.DarkBackground.UpColor, 2.4f))
                 {
                     up.StartCap = LineCap.Round;
                     up.EndCap = LineCap.Round;

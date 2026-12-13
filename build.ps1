@@ -39,6 +39,7 @@ $appSources = @(
     'SpeedFormat.cs',
     'SpeedRow.cs',
     'WidgetLayout.cs',
+    'WidgetTheme.cs',
     'Strings.cs',
     'Settings.cs',
     'WidgetGeometry.cs',
@@ -64,6 +65,7 @@ $testSources = @(
     'SpeedFormat.cs',
     'SpeedRow.cs',
     'WidgetLayout.cs',
+    'WidgetTheme.cs',
     'Strings.cs',
     'Settings.cs',
     'WidgetGeometry.cs'

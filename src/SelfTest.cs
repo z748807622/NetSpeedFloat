@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Drawing;
 using System.Globalization;
 using System.IO;
 using System.Net.NetworkInformation;
@@ -30,6 +31,7 @@ namespace NetSpeedFloat
             TestRowAggregation();
             TestWidgetLayout();
             TestWidgetGeometry();
+            TestWidgetTheme();
             TestAdapterEnumeration();
             TestLiveSampling();
 
@@ -509,6 +511,43 @@ namespace NetSpeedFloat
             Check(WidgetGeometry.PercentForHeight(4000, 1f, 98f, 60, 250) == 250, "percent is clamped high");
             Check(WidgetGeometry.PercentForHeight(98, 0f, 98f, 60, 250) == 100, "zero dpi scale is safe");
             Check(WidgetGeometry.PercentForHeight(147, 1f, 245f, 60, 250) == 60, "percent is relative to the configured height");
+        }
+
+        private static void TestWidgetTheme()
+        {
+            Close(0.0, WidgetTheme.PerceivedLuminance(Color.Black), "black luminance is zero");
+            Close(255.0, WidgetTheme.PerceivedLuminance(Color.White), "white luminance is 255");
+
+            // 18% panel (24,28,36) alpha=46 premul=(4,5,6) over white -> screen=(214,215,216)
+            Color recoveredWhite = WidgetTheme.Unblend(214, 215, 216, 4, 5, 6, 46);
+            Check(recoveredWhite.R >= 250 && recoveredWhite.G >= 250 && recoveredWhite.B >= 250,
+                "unblend recovers white backdrop through 18% panel");
+
+            // 18% panel over black -> screen=(4,5,6)
+            Color recoveredBlack = WidgetTheme.Unblend(4, 5, 6, 4, 5, 6, 46);
+            Check(recoveredBlack.R == 0 && recoveredBlack.G == 0 && recoveredBlack.B == 0,
+                "unblend recovers black backdrop through 18% panel");
+
+            double whiteTransparent = WidgetTheme.EffectiveLuminance(Color.White, WidgetTheme.PanelColor, 1);
+            double whiteClearPanel = WidgetTheme.EffectiveLuminance(Color.White, WidgetTheme.PanelColor, 46);
+            double whiteOpaquePanel = WidgetTheme.EffectiveLuminance(Color.White, WidgetTheme.PanelColor, 240);
+            double blackTransparent = WidgetTheme.EffectiveLuminance(Color.Black, WidgetTheme.PanelColor, 1);
+
+            Check(WidgetTheme.ChooseLightTheme(whiteTransparent, false, false), "transparent on white uses dark text");
+            Check(WidgetTheme.ChooseLightTheme(whiteClearPanel, false, false), "18% panel on white uses dark text");
+            Check(!WidgetTheme.ChooseLightTheme(whiteOpaquePanel, false, false), "94% dark panel on white keeps white text");
+            Check(!WidgetTheme.ChooseLightTheme(blackTransparent, false, false), "transparent on black uses white text");
+
+            // Hysteresis prevents flicker near the boundary.
+            Check(!WidgetTheme.ChooseLightTheme(130.0, true, false), "dark mode holds below upper hysteresis threshold");
+            Check(WidgetTheme.ChooseLightTheme(136.0, true, false), "dark mode switches to light at upper threshold");
+            Check(WidgetTheme.ChooseLightTheme(122.0, true, true), "light mode holds above lower hysteresis threshold");
+            Check(!WidgetTheme.ChooseLightTheme(116.0, true, true), "light mode switches to dark at lower threshold");
+
+            WidgetPalette light = WidgetTheme.GetPalette(true);
+            WidgetPalette dark = WidgetTheme.GetPalette(false);
+            Check(WidgetTheme.PerceivedLuminance(light.TextColor) < 40.0, "light-background palette uses dark text");
+            Check(WidgetTheme.PerceivedLuminance(dark.TextColor) > 200.0, "dark-background palette uses light text");
         }
 
         private static void TestAdapterEnumeration()

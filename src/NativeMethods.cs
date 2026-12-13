@@ -19,6 +19,7 @@ namespace NetSpeedFloat
         public const byte AC_SRC_OVER = 0x00;
         public const byte AC_SRC_ALPHA = 0x01;
         public const int ULW_ALPHA = 0x02;
+        public const int SRCCOPY = 0x00CC0020;
 
         public const int WM_HOTKEY = 0x0312;
         public const uint MOD_ALT = 0x0001;
@@ -114,6 +115,18 @@ namespace NetSpeedFloat
 
         [DllImport("gdi32.dll")]
         public static extern bool DeleteObject(IntPtr hObject);
+
+        [DllImport("gdi32.dll", SetLastError = true)]
+        public static extern bool BitBlt(
+            IntPtr hdcDest,
+            int xDest,
+            int yDest,
+            int width,
+            int height,
+            IntPtr hdcSrc,
+            int xSrc,
+            int ySrc,
+            int rop);
 
         [DllImport("user32.dll", SetLastError = true)]
         public static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);
