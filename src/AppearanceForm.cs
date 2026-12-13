@@ -41,7 +41,7 @@ namespace NetSpeedFloat
             MinimizeBox = false;
             ShowInTaskbar = false;
             StartPosition = FormStartPosition.CenterScreen;
-            ClientSize = new Size(382, 300);
+            ClientSize = new Size(382, 328);
             TopMost = topMost;
             AutoScaleMode = AutoScaleMode.Font;
 
@@ -55,7 +55,7 @@ namespace NetSpeedFloat
             Label hint = new Label();
             hint.Text = Strings.AppearanceHint;
             hint.Location = new Point(16, 236);
-            hint.Size = new Size(352, 34);
+            hint.Size = new Size(352, 52);
             Controls.Add(hint);
 
             _backgroundSlider = AddSlider(Strings.PanelOpacity, 36, 0, 100, BackgroundOpacity, out _backgroundValue);
@@ -71,21 +71,21 @@ namespace NetSpeedFloat
 
             Button reset = new Button();
             reset.Text = Strings.ResetDefaults;
-            reset.Location = new Point(14, 264);
+            reset.Location = new Point(14, 292);
             reset.Size = new Size(104, 28);
             reset.Click += OnResetClick;
             Controls.Add(reset);
 
             Button cancel = new Button();
             cancel.Text = Strings.Cancel;
-            cancel.Location = new Point(192, 264);
+            cancel.Location = new Point(192, 292);
             cancel.Size = new Size(84, 28);
             cancel.DialogResult = DialogResult.Cancel;
             Controls.Add(cancel);
 
             Button ok = new Button();
             ok.Text = Strings.OK;
-            ok.Location = new Point(284, 264);
+            ok.Location = new Point(284, 292);
             ok.Size = new Size(84, 28);
             ok.DialogResult = DialogResult.OK;
             Controls.Add(ok);

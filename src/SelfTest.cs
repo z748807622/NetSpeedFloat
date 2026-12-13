@@ -33,6 +33,9 @@ namespace NetSpeedFloat
             TestWidgetLayout();
             TestWaveGeometry();
             TestWaveContrast();
+            TestScrimFollowsPanel();
+            TestLightBackdropContrast();
+            TestSurfaceSampling();
             TestWidgetGeometry();
             TestAdapterEnumeration();
             TestLiveSampling();
@@ -573,6 +576,117 @@ namespace NetSpeedFloat
                 "  contrast: digits " + digitsOnFill.ToString("F2", CultureInfo.InvariantCulture) +
                 ", scrimmed " + WidgetPalette.ContrastRatio(WidgetPalette.Text, scrimmed).ToString("F2", CultureInfo.InvariantCulture) +
                 ", alias " + WidgetPalette.ContrastRatio(alias, labelScrim).ToString("F2", CultureInfo.InvariantCulture));
+        }
+
+        /// <summary>
+        /// The plate behind the numbers has to follow the panel opacity. It used to be driven by
+        /// the text opacity alone, so a completely transparent panel still painted a dark band.
+        /// </summary>
+        private static void TestScrimFollowsPanel()
+        {
+            int full = WidgetPalette.ScrimAlpha(255, 255, WidgetPalette.TextScrimAlpha);
+            Check(full == WidgetPalette.TextScrimAlpha, "a fully opaque panel keeps the designed plate");
+
+            Check(WidgetPalette.ScrimAlpha(0, 255, WidgetPalette.TextScrimAlpha) == 0,
+                "a transparent panel leaves no plate behind the numbers");
+            Check(WidgetPalette.ScrimAlpha(255, 0, WidgetPalette.TextScrimAlpha) == 0,
+                "faint text also fades its own plate");
+            Check(WidgetPalette.ScrimAlpha(0, 255, WidgetPalette.LabelScrimAlpha) == 0,
+                "the alias plate disappears with the panel too");
+
+            int half = WidgetPalette.ScrimAlpha(128, 255, WidgetPalette.TextScrimAlpha);
+            Check(half > 0 && half < full && Math.Abs(half * 2 - full) <= 1,
+                "the plate scales linearly with the panel opacity");
+
+            int quarter = WidgetPalette.ScrimAlpha(64, 255, WidgetPalette.TextScrimAlpha);
+            Check(quarter < half, "a fainter panel means a fainter plate");
+        }
+
+        /// <summary>With a light backdrop the numbers switch to the dark set; prove it stays readable.</summary>
+        private static void TestLightBackdropContrast()
+        {
+            Check(WidgetPalette.IsSurfaceLight(WidgetPalette.RelativeLuminance(Color.White)),
+                "white counts as a light backdrop");
+            Check(!WidgetPalette.IsSurfaceLight(WidgetPalette.RelativeLuminance(Color.Black)),
+                "black counts as a dark backdrop");
+            Check(!WidgetPalette.IsSurfaceLight(
+                WidgetPalette.RelativeLuminance(WidgetPalette.Blend(WidgetPalette.Background, Color.White, 128))),
+                "a half-dark panel counts as a dark backdrop");
+
+            double onWhite = WidgetPalette.ContrastRatio(WidgetPalette.TextOnLight, Color.White);
+            Check(onWhite >= 7.0, "dark digits stay readable on a white wallpaper");
+
+            double whiteOnWhite = WidgetPalette.ContrastRatio(WidgetPalette.Text, Color.White);
+            Check(whiteOnWhite < 1.5 && onWhite > 4.0 * whiteOnWhite,
+                "the old white text was the reason the digits vanished on white");
+
+            double muted = WidgetPalette.ContrastRatio(WidgetPalette.TextOnLightMuted, Color.White);
+            Check(muted >= 7.0, "the alias stays readable on white");
+
+            double error = WidgetPalette.ContrastRatio(WidgetPalette.ErrorOnLight, Color.White);
+            Check(error >= 4.5, "the error line stays readable on white");
+
+            Color plate = WidgetPalette.Lighten(WidgetPalette.TextScrimOnLight, 128);
+            double digitsOnPlate = WidgetPalette.ContrastRatio(WidgetPalette.TextOnLight, plate);
+            Check(digitsOnPlate >= 7.0, "the light plate keeps the dark digits crisp");
+
+            // A busy backdrop (the visual test paints magenta/yellow stripes) still has to work.
+            Color magenta = Color.FromArgb(255, 0, 200);
+            Color stripes = WidgetPalette.Blend(WidgetPalette.Down, magenta, WidgetPalette.WaveFillTopAlpha);
+            double onStripes = WidgetPalette.ContrastRatio(WidgetPalette.TextOnLight, stripes);
+            Check(onStripes >= 3.0, "dark digits stay visible without the plate over the coloured stripes");
+
+            Color plateOnStripes = WidgetPalette.Blend(plate, stripes, WidgetPalette.TextScrimAlpha);
+            double digitsOnPlateStripes = WidgetPalette.ContrastRatio(WidgetPalette.TextOnLight, plateOnStripes);
+            Check(digitsOnPlateStripes >= 4.5, "the light plate keeps the digits readable over the stripes");
+
+            Color dimGreen = WidgetPalette.Darken(WidgetPalette.Down, 0.55);
+            double arrow = WidgetPalette.ContrastRatio(dimGreen, Color.White);
+            Check(arrow >= 4.5, "the darkened download accent is visible on white");
+
+            Color dimOrange = WidgetPalette.Darken(WidgetPalette.Up, 0.62);
+            double upArrow = WidgetPalette.ContrastRatio(dimOrange, Color.White);
+            Check(upArrow >= 3.0, "the darkened upload accent is visible on white");
+
+            Console.WriteLine(
+                "  light backdrop: digits " + onWhite.ToString("F2", CultureInfo.InvariantCulture) +
+                ", plate " + digitsOnPlate.ToString("F2", CultureInfo.InvariantCulture) +
+                ", stripes " + onStripes.ToString("F2", CultureInfo.InvariantCulture) +
+                "/" + digitsOnPlateStripes.ToString("F2", CultureInfo.InvariantCulture) +
+                ", arrows " + arrow.ToString("F2", CultureInfo.InvariantCulture) +
+                "/" + upArrow.ToString("F2", CultureInfo.InvariantCulture));
+        }
+
+        /// <summary>"Whole white wall" or "black wallpaper" or "nothing measurable" on a plain white background."</summary>
+        private static void TestSurfaceSampling()
+        {
+            using (Bitmap white = new Bitmap(48, 32))
+            using (Graphics g = Graphics.FromImage(white))
+            {
+                g.Clear(Color.White);
+                Check(WidgetPalette.SampleLuminance(white) > 0.95, "a white backdrop measures as white");
+                Check(WidgetPalette.IsSurfaceLight(WidgetPalette.SampleLuminance(white)),
+                    "a white backdrop switches to the dark text set");
+            }
+
+            using (Bitmap black = new Bitmap(48, 32))
+            using (Graphics g = Graphics.FromImage(black))
+            {
+                g.Clear(Color.Black);
+                Check(WidgetPalette.SampleLuminance(black) < 0.05, "a black backdrop measures as black");
+                Check(!WidgetPalette.IsSurfaceLight(WidgetPalette.SampleLuminance(black)),
+                    "a black backdrop keeps the white text set");
+            }
+
+            using (Bitmap clear = new Bitmap(48, 32))
+            using (Graphics g = Graphics.FromImage(clear))
+            {
+                g.Clear(Color.Transparent);
+                Check(Math.Abs(WidgetPalette.SampleLuminance(clear) - 0.5) < 0.001,
+                    "nothing measurable keeps last frame's choice");
+            }
+
+            Check(Math.Abs(WidgetPalette.SampleLuminance(null) - 0.5) < 0.001, "a missing sample is safe");
         }
 
         private static void TestWidgetGeometry()

@@ -27,8 +27,6 @@ namespace NetSpeedFloat
         private static readonly Color BackgroundColor = WidgetPalette.Background;
         private static readonly Color DownColor = WidgetPalette.Down;
         private static readonly Color UpColor = WidgetPalette.Up;
-        private static readonly Color TextColor = WidgetPalette.Text;
-        private static readonly Color ErrorColor = WidgetPalette.Error;
 
         /// <summary>Per-row runtime data: its curve and the formatted numbers.</summary>
         private sealed class RowViewState
@@ -37,6 +35,23 @@ namespace NetSpeedFloat
             public readonly List<double> Up = new List<double>();
             public string DownText = "0 B/s";
             public string UpText = "0 B/s";
+        }
+
+        /// <summary>
+        /// Colours for one rendered frame. The panel keeps its dark colours; this set only decides
+        /// whether the text layer is the white set or the dark set, based on what sits behind the
+        /// widget.
+        /// </summary>
+        private sealed class SurfacePalette
+        {
+            public Color Text;
+            public Color TextMuted;
+            public Color Error;
+            public Color Down;
+            public Color Up;
+            public Color Scrim;
+            public Color Border;
+            public Color Grip;
         }
 
         private readonly Settings _settings;
@@ -93,6 +108,8 @@ namespace NetSpeedFloat
         private bool _hotKeyRegistered;
         private bool _visibleHotKeyRegistered;
         private int _adapterRefreshTick;
+        private bool _darkSurface = true;
+        private int _densityTick;
         private string _overallDownText = "0 B/s";
         private string _overallUpText = "0 B/s";
 
@@ -290,6 +307,9 @@ namespace NetSpeedFloat
                 _resizing = false;
                 Capture = false;
                 ClampToDesktop();
+                // The backdrop under the widget may have changed while it was being resized.
+                _densityTick = 0;
+                Render();
                 SaveState();
                 return;
             }
@@ -297,6 +317,8 @@ namespace NetSpeedFloat
             {
                 _dragging = false;
                 Capture = false;
+                _densityTick = 0;
+                Render();
                 SaveState();
             }
         }
@@ -668,6 +690,103 @@ namespace NetSpeedFloat
             return WidgetPalette.WithAlpha(color, alpha);
         }
 
+        /// <summary>White text set over a dark backdrop, dark text set over a light one.</summary>
+        private SurfacePalette CurrentPalette()
+        {
+            SurfacePalette palette = new SurfacePalette();
+            if (_darkSurface)
+            {
+                palette.Text = WidgetPalette.Text;
+                palette.TextMuted = WidgetPalette.Text;
+                palette.Error = WidgetPalette.Error;
+                palette.Down = DownColor;
+                palette.Up = UpColor;
+                palette.Scrim = WidgetPalette.TextScrimOnDark;
+                palette.Border = WidgetPalette.BorderOnDark;
+                palette.Grip = Color.White;
+                return palette;
+            }
+
+            palette.Text = WidgetPalette.TextOnLight;
+            palette.TextMuted = WidgetPalette.TextOnLightMuted;
+            palette.Error = WidgetPalette.ErrorOnLight;
+            // The green/orange accents are far too pale for white; keep their hue but darken them.
+            palette.Down = WidgetPalette.Darken(DownColor, 0.55);
+            palette.Up = WidgetPalette.Darken(UpColor, 0.62);
+            palette.Scrim = WidgetPalette.TextScrimOnLight;
+            palette.Border = WidgetPalette.BorderOnLight;
+            palette.Grip = WidgetPalette.TextOnLight;
+            return palette;
+        }
+
+        /// <summary>
+        /// Decides whether the text layer has to flip to the dark set. A panel that is mostly
+        /// opaque already darkens whatever is behind it, so only a translucent panel needs a
+        /// look at the screen. The capture is taken just outside the window (the layered window
+        /// does not include itself) and averaged, then throttled so dragging does not run a
+        /// capture on every mouse move.
+        /// </summary>
+        private void UpdateSurfaceDensity()
+        {
+            if (_settings.BackgroundOpacity >= WidgetPalette.OpaquePanelOpacity)
+            {
+                _darkSurface = true;
+                return;
+            }
+
+            int now = Environment.TickCount;
+            if (unchecked(now - _densityTick) < 100)
+            {
+                return;
+            }
+            _densityTick = now;
+
+            double luminance = SampleBackdropLuminance();
+            if (luminance < 0.0)
+            {
+                // Nothing measurable on screen; keep the previous choice.
+                return;
+            }
+            _darkSurface = !WidgetPalette.IsSurfaceLight(luminance);
+        }
+
+        /// <summary>Mean backdrop luminance around the widget, or a negative value on failure.</summary>
+        private double SampleBackdropLuminance()
+        {
+            Rectangle bounds = Bounds;
+            int margin = (int)Math.Round(8 * _scale);
+            Rectangle screen = SystemInformation.VirtualScreen;
+            Rectangle area = Rectangle.Intersect(
+                new Rectangle(bounds.Left - margin, bounds.Top - margin, bounds.Width + margin * 2, bounds.Height + margin * 2),
+                screen);
+            if (area.Width < 8 || area.Height < 8)
+            {
+                return -1.0;
+            }
+
+            // Keep the capture small; the sampler walks it with a stride of its own.
+            const int stride = 4;
+            int sampleWidth = Math.Max(2, (area.Width + stride - 1) / stride);
+            int sampleHeight = Math.Max(2, (area.Height + stride - 1) / stride);
+
+            using (Bitmap sample = new Bitmap(sampleWidth, sampleHeight, PixelFormat.Format32bppArgb))
+            {
+                try
+                {
+                    using (Graphics g = Graphics.FromImage(sample))
+                    {
+                        g.CopyFromScreen(area.Left, area.Top, 0, 0, new Size(sampleWidth, sampleHeight));
+                    }
+                }
+                catch (Exception)
+                {
+                    return -1.0;
+                }
+
+                return WidgetPalette.SampleLuminance(sample);
+            }
+        }
+
         private void Render()
         {
             if (!IsHandleCreated || IsDisposed || !Visible)
@@ -682,6 +801,7 @@ namespace NetSpeedFloat
                 return;
             }
 
+            UpdateSurfaceDensity();
             UpdateScale();
 
             if (_buffer == null || _buffer.Width != width || _buffer.Height != height)
@@ -716,11 +836,12 @@ namespace NetSpeedFloat
         {
             int background = BackgroundAlpha;
             int foreground = ForegroundAlpha;
+            SurfacePalette palette = CurrentPalette();
 
             RectangleF outer = new RectangleF(0.5f, 0.5f, width - 1f, height - 1f);
             using (GraphicsPath path = CreateRoundedPath(outer, 13f * _scale))
             using (SolidBrush backgroundBrush = new SolidBrush(WithAlpha(BackgroundColor, background)))
-            using (Pen border = new Pen(WithAlpha(Color.White, background * 55 / 255), 1f))
+            using (Pen border = new Pen(WithAlpha(palette.Border, background * 55 / 255), 1f))
             {
                 g.FillPath(backgroundBrush, path);
                 g.DrawPath(border, path);
@@ -738,9 +859,9 @@ namespace NetSpeedFloat
                 if (!_hasError)
                 {
                     DrawWave(g, plan.Header, _downHistory, _upHistory, foreground);
-                    DrawTextScrim(g, plan.Header, foreground, WidgetPalette.TextScrimAlpha);
+                    DrawTextScrim(g, plan.Header, background, foreground, palette, WidgetPalette.TextScrimAlpha);
                 }
-                DrawOverallText(g, plan.Header, foreground);
+                DrawOverallText(g, plan.Header, foreground, palette);
             }
 
             float gap = WidgetLayout.Gap * _scale;
@@ -753,10 +874,10 @@ namespace NetSpeedFloat
                 if (row.ShowGraph && !_hasError)
                 {
                     DrawWave(g, slice.Graph, state.Down, state.Up, foreground);
-                    DrawTextScrim(g, slice.Text, foreground, WidgetPalette.TextScrimAlpha);
+                    DrawTextScrim(g, slice.Text, background, foreground, palette, WidgetPalette.TextScrimAlpha);
                     if (slice.HasLabel)
                     {
-                        DrawTextScrim(g, slice.Label, foreground, WidgetPalette.LabelScrimAlpha);
+                        DrawTextScrim(g, slice.Label, background, foreground, palette, WidgetPalette.LabelScrimAlpha);
                     }
                 }
 
@@ -768,7 +889,8 @@ namespace NetSpeedFloat
                         slice.Label,
                         showError ? Strings.ReadFailed : SpeedRows.ResolveLabel(row, _adapters),
                         showError,
-                        foreground);
+                        foreground,
+                        palette);
                 }
 
                 float half = (slice.Text.Width - gap) / 2f;
@@ -779,15 +901,15 @@ namespace NetSpeedFloat
                 RectangleF downBlock = new RectangleF(slice.Text.Left, slice.Text.Top, half, slice.Text.Height);
                 RectangleF upBlock = new RectangleF(slice.Text.Left + half + gap, slice.Text.Top, half, slice.Text.Height);
 
-                DrawSpeedBlock(g, downBlock, "\u2193", state.DownText, DownColor, foreground);
-                DrawSpeedBlock(g, upBlock, "\u2191", state.UpText, UpColor, foreground);
+                DrawSpeedBlock(g, downBlock, "\u2193", state.DownText, palette.Down, foreground, palette);
+                DrawSpeedBlock(g, upBlock, "\u2191", state.UpText, palette.Up, foreground, palette);
             }
 
-            DrawResizeGrip(g, width, height, foreground);
+            DrawResizeGrip(g, width, height, foreground, palette);
         }
 
         /// <summary>Small total line inside the overall band; the wave is painted behind it.</summary>
-        private void DrawOverallText(Graphics g, RectangleF rect, int foreground)
+        private void DrawOverallText(Graphics g, RectangleF rect, int foreground, SurfacePalette palette)
         {
             if (_fontUnit == null || rect.Width <= 0f || rect.Height <= 0f)
             {
@@ -798,7 +920,8 @@ namespace NetSpeedFloat
                 ? Strings.ReadFailed
                 : Strings.TotalPrefix + " \u2193 " + _overallDownText + "   \u2191 " + _overallUpText;
 
-            using (SolidBrush brush = new SolidBrush(WithAlpha(_hasError ? ErrorColor : TextColor, foreground * 205 / 255)))
+            Color ink = _hasError ? palette.Error : palette.TextMuted;
+            using (SolidBrush brush = new SolidBrush(WithAlpha(ink, foreground * WidgetPalette.OverallAlpha / 255)))
             using (StringFormat format = new StringFormat(StringFormatFlags.NoWrap))
             {
                 format.Trimming = StringTrimming.EllipsisCharacter;
@@ -808,14 +931,21 @@ namespace NetSpeedFloat
             }
         }
 
-        private void DrawRowLabel(Graphics g, RectangleF rect, string text, bool isError, int foreground)
+        private void DrawRowLabel(
+            Graphics g,
+            RectangleF rect,
+            string text,
+            bool isError,
+            int foreground,
+            SurfacePalette palette)
         {
             if (_fontUnit == null || rect.Width <= 0f || rect.Height <= 0f)
             {
                 return;
             }
 
-            using (SolidBrush brush = new SolidBrush(WithAlpha(isError ? ErrorColor : TextColor, foreground * WidgetPalette.LabelAlpha / 255)))
+            Color ink = isError ? palette.Error : palette.TextMuted;
+            using (SolidBrush brush = new SolidBrush(WithAlpha(ink, foreground * WidgetPalette.LabelAlpha / 255)))
             using (StringFormat format = new StringFormat(StringFormatFlags.NoWrap))
             {
                 format.Trimming = StringTrimming.EllipsisCharacter;
@@ -825,7 +955,14 @@ namespace NetSpeedFloat
             }
         }
 
-        private void DrawSpeedBlock(Graphics g, RectangleF block, string arrow, string text, Color color, int foreground)
+        private void DrawSpeedBlock(
+            Graphics g,
+            RectangleF block,
+            string arrow,
+            string text,
+            Color color,
+            int foreground,
+            SurfacePalette palette)
         {
             if (_fontValue == null || _fontUnit == null || _fontArrow == null)
             {
@@ -866,7 +1003,7 @@ namespace NetSpeedFloat
             }
 
             float valueLeft = groupLeft + arrowSize.Width + arrowGap;
-            using (SolidBrush valueBrush = new SolidBrush(WithAlpha(TextColor, foreground)))
+            using (SolidBrush valueBrush = new SolidBrush(WithAlpha(palette.Text, foreground)))
             {
                 g.DrawString(value, _fontValue, valueBrush, valueLeft, centerY - valueSize.Height / 2f);
             }
@@ -965,23 +1102,31 @@ namespace NetSpeedFloat
         }
 
         /// <summary>
-        /// Soft dark plate behind the numbers. The wave still shows above and below it, but the
+        /// Soft plate behind the numbers. The wave still shows above and below it, but the
         /// glyphs always sit on something close to the panel colour, so they stay readable.
+        /// The plate follows both opacities: with a transparent panel it disappears completely
+        /// instead of leaving a dark band on the desktop.
         /// </summary>
-        private void DrawTextScrim(Graphics g, RectangleF area, int foreground, int maxAlpha)
+        private void DrawTextScrim(
+            Graphics g,
+            RectangleF area,
+            int background,
+            int foreground,
+            SurfacePalette palette,
+            int maxAlpha)
         {
             if (area.Width <= 0f || area.Height <= 0f)
             {
                 return;
             }
 
-            int alpha = foreground * maxAlpha / 255;
+            int alpha = WidgetPalette.ScrimAlpha(background, foreground, maxAlpha);
             if (alpha <= 0)
             {
                 return;
             }
 
-            Color scrim = WithAlpha(BackgroundColor, alpha);
+            Color scrim = WithAlpha(palette.Scrim, alpha);
             using (LinearGradientBrush brush = new LinearGradientBrush(
                 area, Color.Transparent, scrim, LinearGradientMode.Vertical))
             {
@@ -994,7 +1139,7 @@ namespace NetSpeedFloat
         }
 
         /// <summary>Small corner dots so the resize hot spot is discoverable.</summary>
-        private void DrawResizeGrip(Graphics g, int width, int height, int foreground)
+        private void DrawResizeGrip(Graphics g, int width, int height, int foreground, SurfacePalette palette)
         {
             int alpha = foreground * 70 / 255;
             if (alpha <= 0)
@@ -1004,7 +1149,7 @@ namespace NetSpeedFloat
 
             float step = 4f * _scale;
             float radius = Math.Max(0.8f, 1.1f * _scale);
-            using (SolidBrush dot = new SolidBrush(WithAlpha(Color.White, alpha)))
+            using (SolidBrush dot = new SolidBrush(WithAlpha(palette.Grip, alpha)))
             {
                 for (int i = 0; i < 3; i++)
                 {

@@ -191,8 +191,10 @@ namespace NetSpeedFloat
             get
             {
                 return L(
-                    "两个透明度互不影响：0% 为完全透明，100% 为不透明。",
-                    "The two opacities are independent: 0% is invisible, 100% is opaque.");
+                    "两个透明度互不影响：0% 为完全透明，100% 为不透明。" + Environment.NewLine +
+                    "数字背后的衬底跟着界面不透明度一起变淡；文字颜色按悬浮窗背后的明暗自动切换（浅色背景用深色字）。",
+                    "The two opacities are independent: 0% is invisible, 100% is opaque." + Environment.NewLine +
+                    "The plate behind the numbers fades with the panel, and the text colour follows the backdrop (dark text on light backgrounds).");
             }
         }
 
